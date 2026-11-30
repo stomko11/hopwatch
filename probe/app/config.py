@@ -10,7 +10,7 @@ import os
 import re
 import threading
 
-VERSION = "0.2.18"
+VERSION = "0.2.19"
 
 DEFAULTS = {
     "site_name": "",
