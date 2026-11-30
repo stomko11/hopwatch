@@ -276,3 +276,8 @@ details.help>summary::-webkit-details-marker{display:none} details.help>div{padd
 .occr{display:flex;align-items:center;gap:6px;padding:3px 6px;border-radius:7px;text-decoration:none;color:inherit;white-space:nowrap} .occr:hover{background:var(--surface2)} .occr+.occr{margin-top:2px}
 .tcaret{display:inline-block;width:18px;color:var(--text);font-size:15px;line-height:1} .table tr.sub td:first-child{padding-left:30px} .table tr.sub{background:var(--surface2)} .tcard.sub{margin-left:16px}
 .table tr.occsep td{border-top:2px solid var(--border2)}
+/* overview chart header: the title may change length, the controls stay where they are */
+.card>.hd.ovhd{flex-wrap:nowrap} .ovhd h2{flex:1 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ovhd .ovctl{display:flex;align-items:center;gap:8px;flex:none} .ovhd .ovctl .ms{width:240px;min-width:240px} .ovhd .ovctl .ms .trig{width:100%;min-width:0;overflow:hidden}
+.mcs{margin:0 0 8px;min-height:18px}
+@media (max-width:760px){.card>.hd.ovhd{flex-wrap:wrap} .ovhd .ovctl{flex-wrap:wrap}}

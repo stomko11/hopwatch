@@ -131,11 +131,13 @@
     var f = HW.lsj('hovf', { q: '', only: 'bad', locs: [] });
     if (!f.v29) { f.only = 'bad'; f.v29 = 1; HW.ls('hovf', f); }     // the old default "All" listed every location; start from the chart once
     f.view = f.view || 'common'; f.sig = f.sig || 'loss';
+    if (!f.sites) f.sites = f.view !== 'common' && f.view !== 'sub' ? [f.view] : [];     // "seen from": the chosen sites, none = all
+    var msV = null, msIds = '';
     var locMs = null, ov = null, hidden = {}, pin = null;
     $('main').innerHTML = '<div class="card"><div class="bd row gap12"><span id="ovR"></span><span class="grow"></span><span class="xs muted" id="ovUpd"></span></div></div>' +
       '<div class="kpis" id="kpis"></div><div class="row" id="pstrip"></div>' +
-      '<div class="card"><div class="hd"><h2 id="mcT">…</h2><span class="sub" id="mcS"></span><span class="grow"></span><span id="ovV"></span><span id="ovS"></span>' +
-      '<button class="btn-s btn-g btn-i" id="mcX" title="Enlarge">' + I('expand') + '</button></div><div class="bd"><div id="mcW"></div><div id="pinbar"></div><div id="mc"><div class="empty" style="height:300px;display:flex;align-items:center;justify-content:center">Loading…</div></div>' +
+      '<div class="card"><div class="hd ovhd"><h2 id="mcT">…</h2><span class="ovctl"><span id="ovV" title="Which sites: one site = what it saw on its own; several = what all of them saw at the same moment"></span><span id="ovS"></span>' +
+      '<button class="btn-s btn-g btn-i" id="mcX" title="Enlarge">' + I('expand') + '</button></span></div><div class="bd"><div class="small muted mcs" id="mcS"></div><div id="mcW"></div><div id="pinbar"></div><div id="mc"><div class="empty" style="height:300px;display:flex;align-items:center;justify-content:center">Loading…</div></div>' +
       '<div class="mt12 small muted">How many IPs had problems · red = several sites, amber = one site only, purple = one site\u2019s own link</div><div id="ms"></div></div></div>' +
       '<div class="card"><div class="hd"><h2>Locations</h2><span class="sub" id="ovSub"></span></div><div class="bd col gap12"><div class="row"><div class="search" style="width:240px">' + I('search') + '<input id="ovQ" placeholder="Filter" value="' + esc(f.q) + '"></div><span id="ovOnly"></span><div id="ovL"></div></div><div id="mx"></div></div></div>';
     $('ovQ').oninput = function () { f.q = this.value.toLowerCase(); HW.ls('hovf', f); draw(); };
@@ -143,28 +145,41 @@
     var rp = HW.rangePicker($('ovR'), [['live', 'Live'], [900, '15m'], [3600, '1h'], [10800, '3h'], [21600, '6h'], [86400, '24h'], [604800, '7d']],
       f.win || { range: 'live' }, function (w) { f.win = w.range ? { range: w.range } : { from: w.from, to: w.to }; HW.ls('hovf', f); ov = null; loadOv(); draw(); });
     HW.seg($('ovS'), SIGS.map(function (x) { return [x[0], x[1]]; }), f.sig, function (v) { f.sig = v; HW.ls('hovf', f); hidden = {}; charts(); draw(); });
+    // "Seen from": one site = what it saw on its own; several = what all the chosen ones saw at the same
+    // moment; every site (or none chosen) = the usual common view with the hub's "at least N sites"
+    function selIds() { var l = S.live; if (!l) return []; var ids = l.probes.map(function (p) { return p.id; });
+      var s2 = (f.sites || []).filter(function (x) { return ids.indexOf(x) >= 0; }); return s2.length ? s2 : ids; }
+    function setView() { var l = S.live; if (!l) return; var sel = selIds(), n = l.probes.length;
+      f.view = sel.length >= n ? 'common' : sel.length === 1 ? sel[0] : 'sub'; }
+    function selNames() { var l = S.live; return selIds().map(function (id) { return ((l ? l.probes : []).filter(function (p) { return p.id === id; })[0] || { name: id }).name; }); }
     function viewSeg() {
       var l = S.live; if (!l) return;
-      var opts = l.probes.map(function (p) { return [p.id, p.name, 'What ' + p.name + ' saw on its own']; }).concat([['common', 'Common', 'Only what all sites saw at the same moment']]);
-      if (!opts.some(function (x) { return x[0] === f.view; })) f.view = 'common';
-      HW.seg($('ovV'), opts, f.view, function (v) { f.view = v; HW.ls('hovf', f); hidden = {}; charts(); draw(); });
-      $('ovV').dataset.n = l.probes.length;
+      var ids = l.probes.map(function (p) { return p.id + ':' + p.name; }).join('|');
+      if (!msV || msIds !== ids) {
+        msIds = ids;
+        msV = HW.ms($('ovV'), { options: l.probes.map(function (p) { return { value: p.id, label: p.name }; }), value: selIds().length >= l.probes.length ? l.probes.map(function (p) { return p.id; }) : selIds(),
+          label: 'Seen from', placeholder: 'All sites', clear: false,
+          onChange: function (v) { f.sites = v.length >= l.probes.length ? [] : v; var was = f.view; setView(); HW.ls('hovf', f); hidden = {};
+            if (f.view === 'sub' || was === 'sub') ov = null; if (!ov) loadOv(); charts(); draw(); } });
+      }
+      setView();
     }
+    var isCommon = function () { return f.view === 'common' || f.view === 'sub'; };
     function series() {
       if (!ov) return [];
-      var src = f.view === 'common' ? ov.lines[f.sig] : ((ov.by_probe[f.view] || {})[f.sig] || []);
+      var src = isCommon() ? ov.lines[f.sig] : ((ov.by_probe[f.view] || {})[f.sig] || []);
       return src.map(function (x) { return { name: x.name, color: HW.color('loc|' + x.name), t: x.t, v: x.v }; });
     }
     function bands() {
       if (!ov) return [];
-      var pname = f.view === 'common' ? null : (ov.probes.filter(function (p) { return p.id === f.view; })[0] || {}).name;
+      var pname = isCommon() ? null : (ov.probes.filter(function (p) { return p.id === f.view; })[0] || {}).name;
       return ov.incidents.filter(function (i) { return i.signal === f.sig && (pname ? i.site_names.indexOf(pname) >= 0 : i.kind === 'target'); })
         .map(function (i) { return { t0: i.t0, t1: i.t1, color: HW.cssv(i.kind === 'target' ? '--bad' : i.kind === 'site' ? '--purple' : '--warn'), label: i.location + ' ' + i.host + ' – ' + KIND[i.kind][0] }; });
     }
     function opts(height) {
       var sg = SIGS.filter(function (x) { return x[0] === f.sig; })[0], w = rp.get();
       return { t0: ov ? ov.from : w.from, t1: ov ? ov.to : w.to, unit: sg[2], pct: sg[3], height: height || 300, legend: true, hidden: hidden, peakLabels: true, tipHideZero: true, group: 'ov', pin: pin,
-        bands: bands(), emptyText: f.view === 'common' ? 'Nothing seen from all sites at the same moment' : 'Nothing over the limit from this site',
+        bands: bands(), emptyText: f.view === 'sub' ? 'Nothing seen from ' + selNames().join(' and ') + ' at the same moment' : f.view === 'common' ? 'Nothing seen from all sites at the same moment' : 'Nothing over the limit from this site',
         onZoom: function (a, b) { rp.set({ from: a, to: b }); f.win = { from: a, to: b }; HW.ls('hovf', f); ov = null; loadOv(); draw(); },
         onReset: function () { rp.set({ range: 'live' }); f.win = { range: 'live' }; HW.ls('hovf', f); ov = null; loadOv(); draw(); },
         onPin: function (t) { pin = t; charts(); } };
@@ -173,14 +188,15 @@
       viewSeg();
       if (!ov) return;
       var sg = SIGS.filter(function (x) { return x[0] === f.sig; })[0], th = ov.thresholds, K = ov.min_sites;
-      var pname = f.view === 'common' ? null : (ov.probes.filter(function (p) { return p.id === f.view; })[0] || {}).name;
-      $('mcT').textContent = sg[1] + (pname ? ' · from ' + pname : ' · seen from all sites');
-      $('mcS').textContent = (pname ? 'locations where ' + pname + ' saw ' : 'locations where ' + (ov.all_sites ? 'all ' + K : 'at least ' + K) + ' sites saw at the same moment ') +
+      var pname = isCommon() ? null : (ov.probes.filter(function (p) { return p.id === f.view; })[0] || {}).name, sn = selNames();
+      $('mcT').textContent = sg[1] + (pname ? ' · from ' + pname : f.view === 'sub' ? ' · seen from ' + sn.join(' + ') : ' · seen from all sites');
+      $('mcS').textContent = (pname ? 'locations where ' + pname + ' saw ' : f.view === 'sub' ? 'locations where ' + (sn.length === 2 ? 'both ' + sn.join(' and ') : 'all of ' + sn.join(', ')) + ' saw at the same moment ' :
+        'locations where ' + (ov.all_sites ? 'all ' + K : 'at least ' + K) + ' sites saw at the same moment ') +
         ({ loss: 'loss over ' + th.loss + '%', delay: 'latency over its normal by ' + th.delay + ' ms or more', jitter: 'jitter over ' + th.jitter + ' ms' })[f.sig] + ' · coloured lane at the bottom = incidents';
       var miss = Object.keys(ov.errors || {}), total = (S.live ? S.live.probes.length : ov.probes.length);
       $('pinbar').dataset.miss = miss.length;
       var warn = miss.length ? '<div class="banner warn" style="margin-bottom:10px">' + I('alert') + 'Not answering: ' + esc(miss.join(', ')) + '. ' +
-        (f.view === 'common' ? 'Common now shows what the remaining ' + (total - miss.length) + ' of ' + total + ' sites saw – it can\u2019t tell the target\u2019s side from a site problem until all answer.' : '') + '</div>' : '';
+        (isCommon() ? 'Common now shows what the remaining ' + (total - miss.length) + ' of ' + total + ' sites saw – it can\u2019t tell the target\u2019s side from a site problem until all answer.' : '') + '</div>' : '';
       var ser = series(), o = opts();
       HW.chart($('mc'), ser, o);
       $('mcW').innerHTML = warn;
@@ -206,11 +222,17 @@
     }
     function loadOv() {
       var w = rp.get(), t1 = w.range ? Math.floor(Date.now() / 15000) * 15 : Math.ceil(w.to), t0 = w.range ? t1 - (w.to - w.from) : Math.floor(w.from), W = ($('mc') && $('mc').clientWidth) || 600;
-      api('/api/overview?from=' + t0 + '&to=' + t1 + '&points=' + (W > 500 ? 200 : 120)).then(function (r) { ov = r; charts(); draw(); }).catch(fail);
+      var sites = f.view === 'sub' ? selIds().join(',') : '', want = sites;
+      api('/api/overview?from=' + t0 + '&to=' + t1 + '&points=' + (W > 500 ? 200 : 120) + (sites ? '&sites=' + encodeURIComponent(sites) : '')).then(function (r) {
+        if (want !== (f.view === 'sub' ? selIds().join(',') : '')) return;      // the choice changed meanwhile
+        ov = r; charts(); draw(); }).catch(fail);
     }
     function draw() {
       var l = S.live; if (!l) return;
+      setView();
       var ps = l.probes, nOk = Math.max(1, okProbes(l).length), K = l.correlate.min_sites ? Math.min(l.correlate.min_sites, nOk) : nOk, live = rp.get().range === 'live';
+      var sub = f.view === 'sub', selP = selIds(), vps = sub ? ps.filter(function (p) { return selP.indexOf(p.id) >= 0; }) : ps;
+      if (sub) K = vps.length;
       var upRoles = {}; ps.forEach(function (p) { (p.roles || []).forEach(function (r) { if (r.upstream) upRoles[r.name] = 1; }); });
       if (!live && !ov) return;
       var locs = {}, order = [];
@@ -231,17 +253,17 @@
       if (!locMs) locMs = HW.ms($('ovL'), { options: order.map(function (x) { return { value: x, label: x }; }), value: f.locs, label: 'Locations', onChange: function (v) { f.locs = v; HW.ls('hovf', f); draw(); } });
       // What a location shows follows the chart: Common = seen from the sites at the same moment,
       // a site = what that site saw; in a time window also the chosen signal (loss, latency, jitter)
-      var vname = f.view === 'common' ? null : (ps.filter(function (p) { return p.id === f.view; })[0] || {}).name;
+      var vname = isCommon() ? null : (ps.filter(function (p) { return p.id === f.view; })[0] || {}).name;
       var sigName = (SIGS.filter(function (x) { return x[0] === f.sig; })[0] || ['', 'Loss'])[1].toLowerCase();
       var both = function (a) { return a.length === 2 ? a.join(' and ') : a.join(', '); };
       var verdictAll = function (L) {      // any signal, for the counters on top
         if (!live) return L.several.length ? ['bad', ''] : L.one.length ? ['warn', ''] : ['ok', ''];
-        var bad = ps.filter(function (p) { return L.by[p.id] && RANK[L.by[p.id].st] >= 2; });
+        var bad = vps.filter(function (p) { return L.by[p.id] && RANK[L.by[p.id].st] >= 2; });
         return bad.length >= K && K > 1 ? ['bad', ''] : bad.length ? ['warn', ''] : ['ok', '']; };
       var verdict = function (L) {
         var tog, alone;
         if (live) {
-          var bad = ps.filter(function (p) { return L.by[p.id] && RANK[L.by[p.id].st] >= 2; }).map(function (p) { return p.name; });
+          var bad = vps.filter(function (p) { return L.by[p.id] && RANK[L.by[p.id].st] >= 2; }).map(function (p) { return p.name; });
           tog = bad.length >= K && K > 1 ? bad : []; alone = tog.length ? [] : bad;
         } else { var sg = (L.sig || {})[f.sig] || { together: [], alone: [] }; tog = sg.together; alone = sg.alone.filter(function (n) { return tog.indexOf(n) < 0; }); }
         if (vname) {
@@ -261,7 +283,7 @@
         kpi('alert', 'Seen from several sites', '<span class="' + (multi ? 'bad' : 'ok') + '">' + multi + '</span>', 'locations ' + rl + ', likely the target side', '@several') +
         kpi('info', 'Seen from one site only', '<span class="' + (single ? 'warn' : 'ok') + '">' + single + '</span>', 'locations ' + rl + ', likely that site\u2019s path', '#/incidents?kind=path,site') +
         kpi('route', 'MTR running', running, 'on all probes', '#/mtr?status=running,queued');
-      onKpi({ several: function () { f.view = 'common'; f.only = 'bad'; HW.ls('hovf', f); onlySeg.set('bad'); viewSeg(); charts(); draw(); $('mx').scrollIntoView({ behavior: 'smooth', block: 'start' }); } });
+      onKpi({ several: function () { f.view = 'common'; f.sites = []; msV = null; f.only = 'bad'; HW.ls('hovf', f); onlySeg.set('bad'); viewSeg(); charts(); draw(); $('mx').scrollIntoView({ behavior: 'smooth', block: 'start' }); } });
       $('pstrip').innerHTML = ps.map(function (p) { var bad = (p.targets || []).filter(function (t) { return RANK[t.status] >= 2; }).length;
         return '<span class="pill ' + (p.error && !p.targets ? 'bad' : bad ? 'warn' : 'ok') + '" title="' + esc(p.error || p.url) + '">' + I('server') + esc(p.name) + (p.targets ? ' · ' + p.targets.length + ' targets' + (bad ? ' · ' + bad + ' with problems now' : '') : ' · ' + esc(p.error || 'offline')) + '</span>'; }).join('');
       // a location with roles is one row (e.g. IAD2) that opens into its groups (IAD2 · ISP, IAD2 · FX)
@@ -284,7 +306,7 @@
         .sort(function (a, b) { var r = { bad: 2, warn: 1, ok: 0 }; return r[verdict(locs[b])[0]] - r[verdict(locs[a])[0]] || a.localeCompare(b); });
       var items = rows.concat(rows.map(function (x) { return parentOf[x]; }).filter(function (p, i, a) { return p && a.indexOf(p) === i; }))
         .sort(function (a, b) { return vr0[verdict(locs[b])[0]] - vr0[verdict(locs[a])[0]] || (locs[a].name || a).localeCompare(locs[b].name || b); });
-      $('ovSub').textContent = (f.only === 'bad' ? rows.length + ' of ' + order.length + ' locations: ' + (vname ? 'where ' + vname + ' saw ' : 'where ' + (K > 1 && !ov ? K + ' sites' : (ov && ov.all_sites ? 'all ' + K + ' sites' : 'at least ' + K + ' sites')) + ' saw at the same moment ') + (live ? 'problems' : sigName) : order.length + ' locations') +
+      $('ovSub').textContent = (f.only === 'bad' ? rows.length + ' of ' + order.length + ' locations: ' + (vname ? 'where ' + vname + ' saw ' : sub ? 'where ' + vps.map(function (p) { return p.name; }).join(' and ') + ' saw at the same moment ' : 'where ' + (K > 1 && !ov ? K + ' sites' : (ov && ov.all_sites ? 'all ' + K + ' sites' : 'at least ' + K + ' sites')) + ' saw at the same moment ') + (live ? 'problems' : sigName) : order.length + ' locations') +
         ' · ' + (live ? 'live, last ' + l.probes.filter(function (p) { return p.window_s; }).map(function (p) { return p.window_s; })[0] + ' s' : rl + ', values are the average and the worst moment');
       $('ovUpd').textContent = 'updated ' + HW.ftime(l.now);
       var cell = function (c) {
@@ -677,7 +699,7 @@
         $('cSave').onclick = function () { cfg.correlate = { min_sites: +$('cK').value, site_share: +$('cS').value, use_loss: $('cuL').checked, loss: +$('cL').value, use_jitter: $('cuJ').checked, jitter: +$('cJ').value, use_delay: $('cuD').checked, delay: +$('cD').value }; try { localStorage.removeItem('hw_hth2'); } catch (e) { /* private mode */ } save(cfg); };
       }
       if (tab === 'sync') {
-        $('sb').innerHTML = '<div class="card"><div class="hd"><h2>Same settings on every probe</h2><span class="sub">pick the probe that is right, see where the others differ, copy</span></div><div class="bd col gap12" id="syB"><div class="small muted">Reading the probes…</div></div></div>' +
+        $('sb').innerHTML = '<div class="card"><div class="hd"><h2>Same settings on every probe</h2><span class="sub">keep them in the hub (or pick the probe that is right), see where the probes differ, push</span></div><div class="bd col gap12" id="syB"><div class="small muted">Reading the probes…</div></div></div>' +
           '<div class="card"><div class="hd"><h2>Backup</h2><span class="sub">hub settings and every probe\u2019s settings in one file, without passwords and tokens</span></div><div class="bd"><a class="btn btn-s" href="/api/backup">' + I('download') + 'Download backup</a></div></div>';
         var LBL = { 'ping.interval_ms': 'Ping every (ms)', 'ping.timeout_ms': 'Ping timeout (ms)', 'ping.size': 'Packet size (bytes)', 'alerts.window_s': 'Status window (s)', 'alerts.loss_warn': 'Warning at loss (%)',
           'alerts.loss_crit': 'Critical at loss (%)', 'alerts.rtt_warn_ms': 'Warning at latency (ms)', 'alerts.rtt_crit_ms': 'Critical at latency (ms)', 'auto_mtr.enabled': 'Automatic MTR on', 'auto_mtr.loss_pct': 'Start at loss (%)',
@@ -686,14 +708,21 @@
           'mtr.cycles': 'MTR cycles', 'mtr.interval_s': 'MTR interval (s)', 'mtr.resolve': 'Resolve names', 'mtr.asn': 'Show AS numbers', 'mtr.max_parallel': 'Runs at the same time', 'mtr.public_ip_url': 'Public IP from',
           'tcp_check.enabled': 'TCP port check', 'tcp_check.port': 'TCP port', 'tcp_check.every_h': 'Check every (h)', 'retention.raw_days': 'Per-second data (days)', 'retention.m1_days': '1-minute data (days)',
           'retention.m5_days': '5-minute data (days)', 'retention.mtr_days': 'MTR runs (days)', 'retention.mtr_max': 'MTR runs (at most)' };
+        profileDialog.LBL = LBL;
         var SEC = [['targets', 'Targets and roles'], ['alerts', 'Ping and status'], ['auto', 'Automatic MTR'], ['schedules', 'Periodic MTR'], ['mtr', 'MTR and TCP'], ['retention', 'Retention']];
         var tsig = function (t) { return [t.name || '', t.location || '', t.role || '', t.enabled !== false].join('|'); };
         var show = function (v) { return v === true ? 'on' : v === false ? 'off' : v == null || v === '' ? '–' : String(v); };
         api('/api/probe-settings').then(function (d) {
           var ok = d.probes.filter(function (p) { return p.config; });
-          var st = { src: (ok[0] || {}).id, secs: {}, to: {}, all: false };
+          var hasProf = function () { return Object.keys(d.profile || {}).length > 0; };
+          var st = { src: hasProf() || !ok.length ? 'hub' : ok[0].id, secs: {}, to: {}, all: false };
+          var fromHub = function () { return st.src === 'hub'; };
+          var srcCfg = function () { return fromHub() ? (d.profile || {}) : ((ok.filter(function (p) { return p.id === st.src; })[0] || ok[0] || {}).config); };
+          var srcName = function () { return fromHub() ? 'Hub' : (ok.filter(function (p) { return p.id === st.src; })[0] || {}).name; };
+          var inProf = function (sec) { return (d.profile_sections || []).indexOf(sec) >= 0; };
           // rows of one part: every setting of its sections; lists (targets, roles, schedules) as one summary row each
-          var rowsOf = function (sec) { var src = (ok.filter(function (p) { return p.id === st.src; })[0] || ok[0]).config, out = [];
+          var rowsOf = function (sec) { var src = srcCfg() || {}, out = [];
+            if (fromHub() && !d.sections[sec].every(function (k) { return src[k]; })) return out;
             d.sections[sec].forEach(function (k) { var v = src[k];
               if (Array.isArray(v) || v == null) out.push({ label: { targets: 'Targets', roles: 'Roles', schedules: 'Schedules' }[k] || k, key: k, list: true });
               else Object.keys(v).forEach(function (s) { out.push({ label: LBL[k + '.' + s] || k + '.' + s, key: k, sub: s }); }); });
@@ -710,25 +739,33 @@
             return v.length ? v.map(function (x) { return x.name + ' · ' + x.every_min + ' min · ' + (x.hosts || []).length + ' IPs' + (x.enabled ? '' : ' (off)'); }).join('; ') : 'none'; };
           var same = function (cfg, r, src) { return JSON.stringify(val(cfg, r)) === JSON.stringify(val(src, r)); };
           function draw() {
-            var src = (ok.filter(function (p) { return p.id === st.src; })[0] || {}).config;
-            if (!src) { $('syB').innerHTML = '<div class="small muted">No probe answers. ' + d.probes.map(function (p) { return esc(p.name) + ': ' + esc(p.error || ''); }).join(' · ') + '</div>'; return; }
+            var src = srcCfg();
+            if (!ok.length) { $('syB').innerHTML = '<div class="small muted">No probe answers. ' + d.probes.map(function (p) { return esc(p.name) + ': ' + esc(p.error || ''); }).join(' · ') + '</div>'; return; }
             var others = ok.filter(function (p) { return p.id !== st.src; });
             var nd = function (sec, p) { return rowsOf(sec).filter(function (r) { return !same(p.config, r, src); }).length; };
-            var html = '<div class="row gap12"><label class="row gap4 small"><b>Copy from</b><select id="syS">' + ok.map(function (p) { return '<option value="' + esc(p.id) + '"' + (p.id === st.src ? ' selected' : '') + '>' + esc(p.name) + '</option>'; }).join('') + '</select></label>' +
+            var html = '<div class="row gap12"><label class="row gap4 small"><b>Source</b><select id="syS"><option value="hub"' + (fromHub() ? ' selected' : '') + '>Hub – shared settings</option>' + ok.map(function (p) { return '<option value="' + esc(p.id) + '"' + (p.id === st.src ? ' selected' : '') + '>Probe ' + esc(p.name) + '</option>'; }).join('') + '</select></label>' +
+              '<button class="btn-s" id="syEd">' + I('edit') + 'Edit shared settings</button>' +
               '<span class="grow"></span>' + HW.sw('syAll', st.all, 'Show settings that are the same too', '') + '</div>' +
+              (fromHub() && !hasProf() ? '<div class="banner info">' + I('info') + '<span>The hub keeps no shared settings yet. Start from a probe whose settings are right, then change what you need: <select id="syF">' +
+                ok.map(function (p) { return '<option value="' + esc(p.id) + '">' + esc(p.name) + '</option>'; }).join('') + '</select> <button class="btn-s btn-p" id="syFGo">Start from this probe</button></span></div>' : '') +
               (d.probes.length > ok.length ? '<div class="banner warn">' + I('alert') + 'Not answering, left out: ' + esc(d.probes.filter(function (p) { return !p.config; }).map(function (p) { return p.name + ' (' + (p.error || '') + ')'; }).join(', ')) + '</div>' : '') +
               SEC.map(function (s) { var rows = rowsOf(s[0]), diff = others.reduce(function (a, p) { return a + nd(s[0], p); }, 0);
+                if (fromHub() && !rows.length) return '<div class="sysec"><div class="row"><label class="row gap4"><input type="checkbox" disabled><b class="muted">' + s[1] + '</b></label><span class="pill">' +
+                  (inProf(s[0]) ? 'not kept in the hub yet' : 'kept on each probe – copy from a probe') + '</span></div></div>';
                 var vis = rows.filter(function (r) { return st.all || others.some(function (p) { return !same(p.config, r, src); }); });
                 return '<div class="sysec"><div class="row"><label class="row gap4"><input type="checkbox" data-sec="' + s[0] + '"' + (st.secs[s[0]] ? ' checked' : '') + '><b>' + s[1] + '</b></label>' +
                   '<span class="pill ' + (diff ? 'warn' : 'ok') + '">' + (diff ? diff + ' different' : 'the same everywhere') + '</span></div>' +
-                  (vis.length ? '<div class="tw mt8"><table class="table"><thead><tr><th>Setting</th><th>' + esc((ok.filter(function (p) { return p.id === st.src; })[0] || {}).name) + ' <span class="xs muted">source</span></th>' + others.map(function (p) { return '<th>' + esc(p.name) + ' <span class="xs muted">v' + esc(p.version || '?') + '</span></th>'; }).join('') + '</tr></thead><tbody>' +
+                  (vis.length ? '<div class="tw mt8"><table class="table"><thead><tr><th>Setting</th><th>' + esc(srcName()) + ' <span class="xs muted">source</span></th>' + others.map(function (p) { return '<th>' + esc(p.name) + ' <span class="xs muted">v' + esc(p.version || '?') + '</span></th>'; }).join('') + '</tr></thead><tbody>' +
                     vis.map(function (r) { return '<tr><td class="small">' + esc(r.label) + '</td><td class="small">' + esc(cellText(src, r, src)) + '</td>' + others.map(function (p) { var eq = same(p.config, r, src);
                       return '<td class="small' + (eq ? ' muted' : ' sydiff') + '">' + esc(cellText(p.config, r, src)) + '</td>'; }).join('') + '</tr>'; }).join('') + '</tbody></table></div>' : '') + '</div>'; }).join('') +
-              '<div class="row gap12"><b class="small">Copy to</b>' + others.map(function (p) { return '<label class="row gap4 small"><input type="checkbox" data-to="' + esc(p.id) + '"' + (st.to[p.id] !== false ? ' checked' : '') + '>' + esc(p.name) + '</label>'; }).join('') +
-              '<span class="grow"></span><button class="btn-p" id="syGo">' + I('check') + 'Copy</button></div>' +
+              '<div class="row gap12"><b class="small">' + (fromHub() ? 'Push to' : 'Copy to') + '</b>' + others.map(function (p) { return '<label class="row gap4 small"><input type="checkbox" data-to="' + esc(p.id) + '"' + (st.to[p.id] !== false ? ' checked' : '') + '>' + esc(p.name) + '</label>'; }).join('') +
+              '<span class="grow"></span><button class="btn-p" id="syGo">' + I('check') + (fromHub() ? 'Push' : 'Copy') + '</button></div>' +
               '<div class="xs muted">The site name, password, tokens and access settings stay as they are on each probe. Each probe checks what it gets; one that can\u2019t take it keeps its own settings and says why.</div>';
             $('syB').innerHTML = html;
-            $('syS').onchange = function () { st.src = this.value; draw(); };
+            $('syS').onchange = function () { st.src = this.value; st.secs = {}; draw(); };
+            $('syEd').onclick = function () { profileDialog(d, ok, function (nd2) { d = nd2; st.src = 'hub'; draw(); }); };
+            if ($('syFGo')) $('syFGo').onclick = function () { api('/api/profile', { method: 'PUT', body: { from: $('syF').value } }).then(function () { return api('/api/probe-settings'); })
+              .then(function (n) { d = n; ok = d.probes.filter(function (p) { return p.config; }); HW.toast('Shared settings taken from ' + $('syF').selectedOptions[0].textContent); draw(); }).catch(function (e) { HW.toast(e.message, true); }); };
             $('syAll').onchange = function () { st.all = this.checked; draw(); };
             [].forEach.call($('syB').querySelectorAll('[data-sec]'), function (c) { c.onchange = function () { st.secs[c.dataset.sec] = c.checked; }; });
             [].forEach.call($('syB').querySelectorAll('[data-to]'), function (c) { c.onchange = function () { st.to[c.dataset.to] = c.checked; }; });
@@ -736,16 +773,16 @@
               var secs = SEC.map(function (s) { return s[0]; }).filter(function (s) { return st.secs[s]; }), to = others.filter(function (p) { return st.to[p.id] !== false; });
               if (!secs.length) return HW.toast('Tick the parts to copy', true);
               if (!to.length) return HW.toast('Tick at least one probe to copy to', true);
-              var srcName = (ok.filter(function (p) { return p.id === st.src; })[0] || {}).name;
-              HW.modal('Copy settings', '<p>Copy <b>' + secs.map(function (s) { return SEC.filter(function (x) { return x[0] === s; })[0][1]; }).join(', ') + '</b> from <b>' + esc(srcName) + '</b> to <b>' + esc(to.map(function (p) { return p.name; }).join(', ')) + '</b>?</p>' +
+              var srcName = fromHub() ? 'the hub' : (ok.filter(function (p) { return p.id === st.src; })[0] || {}).name;
+              HW.modal(fromHub() ? 'Push shared settings' : 'Copy settings', '<p>' + (fromHub() ? 'Push' : 'Copy') + ' <b>' + secs.map(function (s) { return SEC.filter(function (x) { return x[0] === s; })[0][1]; }).join(', ') + '</b> from <b>' + esc(srcName) + '</b> to <b>' + esc(to.map(function (p) { return p.name; }).join(', ')) + '</b>?</p>' +
                 (secs.indexOf('targets') >= 0 ? '<p class="small warn">Targets: the list on those probes becomes the same as on ' + esc(srcName) + '. Their ping history of removed IPs stays until retention clears it.</p>' : '') +
                 (secs.indexOf('schedules') >= 0 && secs.indexOf('targets') < 0 ? '<p class="small muted">Schedules name IPs; a probe without those IPs refuses them.</p>' : ''),
-                '<button class="btn-g" id="cpX">Cancel</button><button class="btn-p" id="cpO">Copy</button>');
+                '<button class="btn-g" id="cpX">Cancel</button><button class="btn-p" id="cpO">' + (fromHub() ? 'Push' : 'Copy') + '</button>');
               $('cpX').onclick = HW.closeModal;
               $('cpO').onclick = function () { HW.closeModal();
                 api('/api/probe-settings/apply', { method: 'POST', body: { source: st.src, to: to.map(function (p) { return p.id; }), sections: secs } }).then(function (r) {
                   var bad = r.results.filter(function (x) { return x.error; });
-                  HW.toast(bad.length ? bad.map(function (x) { return x.name + ': ' + x.error; }).join(' · ') : 'Copied to ' + r.results.map(function (x) { return x.name; }).join(', '), !!bad.length);
+                  HW.toast(bad.length ? bad.map(function (x) { return x.name + ': ' + x.error; }).join(' · ') : (fromHub() ? 'Pushed to ' : 'Copied to ') + r.results.map(function (x) { return x.name; }).join(', '), !!bad.length);
                   api('/api/probe-settings').then(function (n) { d = n; ok = d.probes.filter(function (p) { return p.config; }); draw(); });
                 }).catch(function (e) { HW.toast(e.message, true); }); };
             };
@@ -761,6 +798,36 @@
         $('pGo').onclick = function () { api('/api/password', { method: 'POST', body: { old: $('pO').value, new: $('pN').value } }).then(function () { HW.toast('Password changed'); }).catch(function (e) { HW.toast(e.message, true); }); };
       }
     }).catch(fail);
+  }
+  /* shared probe settings kept in the hub: one form, values checked with the probe's own rules */
+  function profileDialog(d, ok, done) {
+    api('/api/profile').then(function (P) {
+      var LBL = profileDialog.LBL || {}, prof = JSON.parse(JSON.stringify(P.profile || {})), base = (ok[0] || {}).config || {};
+      var SECN = { alerts: 'Ping and status', auto: 'Automatic MTR', mtr: 'MTR and TCP', retention: 'Retention' };
+      var keyVal = function (k, sub) { var f = P.fields[k + '.' + sub] || {}; return prof[k] && prof[k][sub] !== undefined ? prof[k][sub] : base[k] && base[k][sub] !== undefined ? base[k][sub] : f.default; };
+      var html = '<div class="col gap12"><div class="small muted">These values are kept in the hub. After saving, push them to the probes on the Probe settings page. Sites keep their own targets, roles, schedules, name and password.</div>' +
+        Object.keys(P.sections).map(function (sec) { var on = P.sections[sec].every(function (k) { return prof[k]; });
+          return '<div class="sysec"><label class="row gap4"><input type="checkbox" data-ps="' + sec + '"' + (on ? ' checked' : '') + '><b>' + esc(SECN[sec] || sec) + '</b><span class="xs muted">keep in the hub</span></label><div class="form mt8" data-pf="' + sec + '">' +
+            P.sections[sec].map(function (k) { return Object.keys(P.fields).filter(function (x) { return x.indexOf(k + '.') === 0; }).map(function (x) {
+              var sub = x.slice(k.length + 1), f = P.fields[x], v = keyVal(k, sub), id = 'pf_' + k + '_' + sub, lab = esc(LBL[x] || x);
+              if (f.type === 'bool') return '<div class="field">' + HW.sw(id, !!v, LBL[x] || x, '') + '</div>';
+              if (f.type === 'choice') return '<div class="field"><label>' + lab + '</label><select id="' + id + '">' + f.choices.map(function (c2) { return '<option' + (c2 === v ? ' selected' : '') + '>' + esc(c2) + '</option>'; }).join('') + '</select></div>';
+              if (f.type === 'int' || f.type === 'float') return '<div class="field"><label>' + lab + '</label><input type="number" id="' + id + '" value="' + esc(v) + '" min="' + f.min + '" max="' + f.max + '" step="' + (f.type === 'int' ? 1 : 'any') + '"><span class="hint">' + f.min + ' – ' + f.max + '</span></div>';
+              return '<div class="field"><label>' + lab + '</label><input id="' + id + '" value="' + esc(v == null ? '' : v) + '"></div>'; }).join(''); }).join('') + '</div></div>'; }).join('') + '</div>';
+      HW.modal('Shared probe settings', html, '<button class="btn-g" id="pfX">Cancel</button><button class="btn-p" id="pfS">' + I('check') + 'Save in the hub</button>');
+      var sync = function () { [].forEach.call(document.querySelectorAll('[data-ps]'), function (c) { var f = document.querySelector('[data-pf="' + c.dataset.ps + '"]'); f.style.opacity = c.checked ? 1 : 0.45; [].forEach.call(f.querySelectorAll('input,select'), function (i) { i.disabled = !c.checked; }); }); };
+      [].forEach.call(document.querySelectorAll('[data-ps]'), function (c) { c.onchange = sync; }); sync();
+      $('pfX').onclick = HW.closeModal;
+      $('pfS').onclick = function () {
+        var out = {};
+        Object.keys(P.sections).forEach(function (sec) { if (!document.querySelector('[data-ps="' + sec + '"]').checked) return;
+          P.sections[sec].forEach(function (k) { out[k] = {}; Object.keys(P.fields).filter(function (x) { return x.indexOf(k + '.') === 0; }).forEach(function (x) {
+            var sub = x.slice(k.length + 1), f = P.fields[x], el = $('pf_' + k + '_' + sub);
+            out[k][sub] = f.type === 'bool' ? el.checked : f.type === 'int' || f.type === 'float' ? +el.value : el.value; }); }); });
+        api('/api/profile', { method: 'PUT', body: { profile: out } }).then(function () { return api('/api/probe-settings'); })
+          .then(function (n) { HW.closeModal(); HW.toast('Saved in the hub – tick the parts and push them to the probes'); done(n); }).catch(function (e) { HW.toast(e.message, true); });
+      };
+    }).catch(function (e) { HW.toast(e.message, true); });
   }
   function probeDialog(cfg, i, save) {
     var p = i == null ? { name: '', url: 'http://', token: '', enabled: true } : JSON.parse(JSON.stringify(cfg.probes[i]));

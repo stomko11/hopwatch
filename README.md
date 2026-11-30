@@ -34,11 +34,12 @@ Everything is configured in the web UI. MTR only runs to targets in your list.
 
 | | |
 |---|---|
-| Overview | every location as seen from every site, with a verdict: *seen from several sites*, *only from one site*, or OK |
+| Overview | every location as seen from every site, with a verdict: *seen from several sites*, *only from one site*, or OK; **Seen from** picks the sites: one site = what it saw on its own, several = what all of them saw at the same moment |
 | Incidents | over a time window: loss, jitter and delay (against each site's own normal), grouped into *seen from several sites*, *one site's path* and *one site's own link* (many targets at once) |
 | Compare | the same targets charted from every site, one line per site |
 | MTR | start MTR from all sites at the same moment; list runs from every site; put the runs of two sites next to each other |
 | Evidence | one ZIP: what several sites saw, what one site saw, and each site's own evidence pack in its folder |
+| Probe settings | shared settings kept in the hub (ping and status, automatic MTR, MTR and TCP check, retention), checked with the probes' own rules and pushed to the probes you tick; or copy from one probe to the others; a table shows where the probes differ. Targets, roles, schedules, site name and password stay on each probe |
 
 The probes keep their own history; the hub reads it over their API with a token per probe, so nothing
 is stored twice. The hub has to reach the probes (LAN or VPN); the probes never need to reach the hub.

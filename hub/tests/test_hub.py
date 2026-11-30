@@ -215,6 +215,89 @@ class SyncTest(unittest.TestCase):
         self.assertNotIn("security", put["b"])                            # the probe keeps its own
 
 
+class ProfileTest(unittest.TestCase):
+    """Shared probe settings in the hub: checked with the probe's rules, pushed like a copy from a probe."""
+    def test_clean_and_reject(self):
+        p = config.clean_profile({"auto_mtr": {"loss_pct": 15}, "targets": [{"host": "x"}], "security": {"a": 1}})
+        self.assertEqual(list(p), ["auto_mtr"])                         # only the shared parts
+        self.assertEqual(p["auto_mtr"]["loss_pct"], 15.0)
+        self.assertIn("cooldown_min", p["auto_mtr"])                    # the rest of the section from the defaults
+        with self.assertRaises(config.ConfigError):
+            config.clean_profile({"auto_mtr": {"loss_pct": 500}})
+        with self.assertRaises(config.ConfigError):
+            config.clean_profile({"auto_mtr": {"mode": "nope"}})
+
+    def test_push_from_hub(self):
+        import web
+        cfgs = {"a": {"site_name": "A", "auto_mtr": {"loss_pct": 20}, "alerts": {"loss_warn": 5}, "targets": [{"host": "h1"}]},
+                "b": {"site_name": "B", "auto_mtr": {"loss_pct": 30}, "alerts": {"loss_warn": 6}, "targets": [{"host": "h2"}]}}
+        put = {}
+
+        def call(p, path, body=None, method=None, timeout=0):
+            if method == "PUT":
+                put[p["id"]] = body
+                return {}
+            return json.loads(json.dumps(cfgs[p["id"]]))
+        ps = [{"id": "a", "name": "A", "enabled": True}, {"id": "b", "name": "B", "enabled": True}]
+        prof = config.clean_profile({"auto_mtr": {"loss_pct": 12}})
+        old = (hub.call, hub.each, web.probes)
+        hub.call, hub.each = call, lambda ps_, fn: {p["id"]: fn(p) for p in ps_}
+        web.probes = lambda h, q=None, enabled=True: ps
+
+        class H:
+            app = type("A", (), {"cache": type("C", (), {"d": {}})(), "cfg": type("G", (), {"get": staticmethod(lambda: {"profile": prof})})()})()
+
+            def __init__(self, body):
+                self.b = body
+
+            def _body(self):
+                return self.b
+        try:
+            r = web.api_probe_settings_apply(H({"source": "hub", "to": ["a", "b"], "sections": ["auto", "alerts"]}), {}, None)
+            with self.assertRaises(ValueError):            # nothing kept for these parts
+                web.api_probe_settings_apply(H({"source": "hub", "to": ["a"], "sections": ["targets"]}), {}, None)
+        finally:
+            hub.call, hub.each, web.probes = old
+        self.assertEqual([x.get("ok") for x in r["results"]], [True, True])  # pushed to both
+        self.assertEqual(put["a"]["auto_mtr"]["loss_pct"], 12.0)
+        self.assertEqual(put["b"]["auto_mtr"]["loss_pct"], 12.0)
+        self.assertEqual(put["b"]["alerts"], {"loss_warn": 6})               # not kept in the hub: left alone
+        self.assertEqual(put["b"]["targets"], [{"host": "h2"}])
+
+    def test_update_keeps_profile(self):
+        d = tempfile.mkdtemp()
+        c = config.Config(os.path.join(d, "config.json"))
+        c.set_profile({"alerts": {"loss_warn": 3}})
+        c.update({**c.public(), "profile": {}})
+        self.assertEqual(c.get()["profile"]["alerts"]["loss_warn"], 3.0)
+
+
+class OverviewSitesTest(unittest.TestCase):
+    """?sites=a,b: what only these sites saw at the same moment (all of them), the third one aside."""
+    def test_subset_of_sites(self):
+        import web
+        loss_a, loss_b, loss_c = [0, 30, 40, 0], [0, 25, 50, 0], [0, 0, 0, 0]
+        res = {pid: probe(60, [("192.0.2.1", "X", pts(0, 60, l))]) for pid, l in (("a", loss_a), ("b", loss_b), ("c", loss_c))}
+        ps = [{"id": x, "name": x.upper(), "enabled": True} for x in "abc"]
+        cfg = config.validate({"correlate": {"min_sites": 0}})
+        old = web._series
+        web._series = lambda h, q, group: (ps, 0, 240, res)
+
+        class H:
+            app = type("A", (), {"cfg": type("C", (), {"get": staticmethod(lambda: cfg)})()})()
+        try:
+            every = web.api_overview(H(), {}, None)
+            sub = web.api_overview(H(), {"sites": "a,b"}, None)
+            one = web.api_overview(H(), {"sites": "a,c,b"}, None)
+        finally:
+            web._series = old
+        self.assertEqual(every["lines"]["loss"], [])                      # C saw nothing: not all three
+        self.assertEqual((sub["min_sites"], sub["sites"]), (2, ["a", "b"]))
+        self.assertEqual(sub["lines"]["loss"][0]["peak"], 40)            # the 2nd highest of A and B
+        self.assertEqual([i["kind"] for i in sub["incidents"] if i["signal"] == "loss"], ["target"])
+        self.assertEqual(one["sites"], [])                                # every site = the usual overview
+
+
 class MigrateTest(unittest.TestCase):
     def test_old_default_follows_probes(self):
         self.assertEqual(config.validate({"correlate": {"min_sites": 2}})["correlate"]["min_sites"], 0)     # old file

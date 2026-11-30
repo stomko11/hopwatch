@@ -19,7 +19,46 @@ DEFAULTS = {
     # so there is something to compare (unless they already have a run of their own around then)
     "cross": {"enabled": True, "cooldown_min": 15, "max_per_hour": 30},
     "security": {"password_hash": "", "view_requires_login": False, "cors_origins": "", "tokens": []},
+    "profile": {},           # shared probe settings kept in the hub and pushed to the probes (ping, alerts, auto MTR…)
 }
+
+# what the hub can keep for every probe: the same on every site, unlike targets, roles and schedules
+PROFILE_KEYS = ("ping", "alerts", "auto_mtr", "mtr", "tcp_check", "retention")
+_probe_cfg = None
+
+
+def probe_rules():
+    """The probe's own settings module (defaults, limits, validation), from the same image or repo."""
+    global _probe_cfg
+    if _probe_cfg is None:
+        import importlib.util
+        here = os.path.dirname(os.path.abspath(__file__))
+        for path in (os.path.join(here, "..", "probe", "config.py"), os.path.join(here, "..", "..", "probe", "app", "config.py")):
+            if os.path.exists(path):
+                spec = importlib.util.spec_from_file_location("hopwatch_probe_config", path)
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                _probe_cfg = mod
+                break
+        else:
+            _probe_cfg = False
+    return _probe_cfg or None
+
+
+def clean_profile(prof):
+    """Only the shared sections; checked with the probe's own rules, so a push can't be refused for a
+    value the hub accepted. Missing values of a section come from the probe defaults."""
+    prof = {k: v for k, v in (prof or {}).items() if k in PROFILE_KEYS and isinstance(v, dict)}
+    if not prof:
+        return {}
+    pc = probe_rules()
+    if not pc:
+        return copy.deepcopy(prof)
+    try:
+        full = pc.validate(copy.deepcopy(prof))
+    except pc.ConfigError as e:
+        raise ConfigError(f"shared probe settings: {e}")
+    return {k: full[k] for k in prof}
 
 
 class ConfigError(ValueError):
@@ -85,6 +124,7 @@ def validate(cfg: dict) -> dict:
     if len(probes) > 50:
         raise ConfigError("at most 50 probes")
     c["probes"] = probes
+    c["profile"] = clean_profile(c.get("profile"))
     c["security"]["cors_origins"] = str(c["security"].get("cors_origins") or "").strip()
     c["security"]["view_requires_login"] = bool(c["security"].get("view_requires_login"))
     return c
@@ -151,12 +191,21 @@ class Config:
                 if not p.get("token") and p.get("id") in old_tok:
                     p["token"] = old_tok[p["id"]]
             new["schema"] = SCHEMA        # a value chosen in the UI is never taken for the old default
+            new["profile"] = cur.get("profile", {})      # changes only through set_profile
             self.data = validate(new)
             self._write()
             out = copy.deepcopy(self.data)
         for fn in self.listeners:
             fn(out)
         return out
+
+    def set_profile(self, prof):
+        with self.lock:
+            cur = copy.deepcopy(self.data)
+            cur["profile"] = clean_profile(prof)
+            self.data = validate(cur)
+            self._write()
+            return copy.deepcopy(self.data["profile"])
 
     def set_security(self, **kw):
         with self.lock:

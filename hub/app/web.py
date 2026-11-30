@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 
 import httpbase
 import hub
+import config
 from config import VERSION
 
 log = logging.getLogger("web")
@@ -132,10 +133,15 @@ def api_overview(h, q, _):
     names = {p["id"]: p["name"] for p in ps}
     data = {pid: d for pid, d in res.items() if "error" not in d}
     k = c["correlate"]
-    corr_b = hub.correlate(data, names, _th({}, c), hub.sites_needed(k["min_sites"], len(data)), k["site_share"] / 100)
+    # ?sites=a,b: "seen from" only these sites, all of them at the same moment (a subset of the probes);
+    # without it, or with every site, the hub setting decides how many sites must see it
+    want = [x for x in _list(q, "sites") if x in data]
+    sub = 1 < len(want) < len(data)
+    cdata = {p: data[p] for p in want} if sub else data
+    K = len(cdata) if sub else hub.sites_needed(k["min_sites"], len(data))
+    corr_b = hub.correlate(cdata, names, _th({}, c), K, k["site_share"] / 100)
     step, grid, locs = hub.align(data)
     normal = {hst: {p: hub._median([v[0] for v in grid[hst].get(p, {}).values()]) for p in data} for hst in grid}
-    K = hub.sites_needed(k["min_sites"], len(data))
     th = {"loss": k["loss"], "delay": k["delay"], "jitter": k["jitter"]}
     # per location and moment: the amount at least K sites saw at the same time (the K-th highest value
     # among the sites over the limit), worst IP of the location; 0 when fewer sites saw it
@@ -145,7 +151,7 @@ def api_overview(h, q, _):
         ts = {t for p in by for t in by[p]}
         for t in ts:
             vals = {"loss": [], "delay": [], "jitter": []}
-            for p in data:
+            for p in cdata:
                 v = by.get(p, {}).get(t)
                 if not v:
                     continue
@@ -230,7 +236,7 @@ def api_overview(h, q, _):
         out_rows.append({"location": loc, "hosts": sorted(r["hosts"]), "by": by,
                          "several": sorted(v["target"]), "one": sorted(v["one"] - v["target"]), "sig": sig})
     return {"from": t0, "to": t1, "step": step, "probes": [{"id": p["id"], "name": p["name"]} for p in ps],
-            "lines": lines, "by_probe": by_probe, "min_sites": K, "all_sites": not k["min_sites"],
+            "lines": lines, "by_probe": by_probe, "min_sites": K, "all_sites": sub or not k["min_sites"], "sites": want if sub else [],
             "incidents": [{k2: i[k2] for k2 in ("t0", "t1", "kind", "location", "host", "signal", "site_names")} for i in corr_b["incidents"]][:500], "thresholds": th, "simultaneous": corr_b["buckets"], "locations": out_rows,
             "errors": {names[pid]: d["error"] for pid, d in res.items() if "error" in d}}
 
@@ -406,7 +412,48 @@ def _probe_cfg(p):
 def api_probe_settings(h, q, _):
     ps = probes(h)
     res = hub.each(ps, _probe_cfg)
-    return {"sections": SECTIONS, "probes": [{"id": p["id"], "name": p["name"], **res.get(p["id"], {"error": "no answer"})} for p in ps]}
+    return {"sections": SECTIONS, "profile": h.app.cfg.get()["profile"], "profile_sections": _profile_sections(),
+            "probes": [{"id": p["id"], "name": p["name"], **res.get(p["id"], {"error": "no answer"})} for p in ps]}
+
+
+def _profile_sections():
+    return [s_ for s_, keys in SECTIONS.items() if all(k in config.PROFILE_KEYS for k in keys)]
+
+
+def api_profile_get(h, q, _):
+    """The shared probe settings kept in the hub, and how every value may be set (from the probe's rules)."""
+    pc = config.probe_rules()
+    fields = {}
+    if pc:
+        for k in config.PROFILE_KEYS:
+            for sub, dv in pc.DEFAULTS.get(k, {}).items():
+                f = {"default": dv}
+                if (k, sub) in pc.LIMITS:
+                    typ, lo, hi = pc.LIMITS[(k, sub)]
+                    f.update(type="int" if typ is int else "float", min=lo, max=hi)
+                elif (k, sub) in pc.BOOLS:
+                    f["type"] = "bool"
+                elif (k, sub) in pc.CHOICES:
+                    f.update(type="choice", choices=list(pc.CHOICES[(k, sub)]))
+                else:
+                    f["type"] = "text"
+                fields[f"{k}.{sub}"] = f
+    return {"profile": h.app.cfg.get()["profile"], "keys": list(config.PROFILE_KEYS), "fields": fields,
+            "sections": {s_: SECTIONS[s_] for s_ in _profile_sections()}}
+
+
+def api_profile_put(h, q, _):
+    """Save the shared settings: {"profile": {...}}, or {"from": probe id} to start from a probe's values."""
+    b = h._body()
+    if b.get("from"):
+        src = by_id(h, b["from"])
+        cfg = hub.call(src, "/api/config", timeout=10)
+        prof = {k: cfg[k] for k in config.PROFILE_KEYS if isinstance(cfg.get(k), dict)}
+    else:
+        prof = b.get("profile") or {}
+    out = h.app.cfg.set_profile(prof)
+    log.info("shared probe settings saved (%s)", ", ".join(out) or "empty")
+    return {"profile": out}
 
 
 def api_probe_settings_apply(h, q, _):
@@ -417,13 +464,20 @@ def api_probe_settings_apply(h, q, _):
     if not secs:
         raise ValueError("pick at least one part to copy")
     ps = {p["id"]: p for p in probes(h)}
-    src = ps.get(b.get("source"))
-    if not src:
-        raise ValueError("pick the probe to copy from")
+    if b.get("source") == "hub":                    # the shared settings kept in the hub
+        source = h.app.cfg.get()["profile"]
+        secs = [s_ for s_ in secs if all(k in source for k in SECTIONS[s_])]
+        if not secs:
+            raise ValueError("the hub keeps no shared settings for these parts yet")
+        src = {"id": "hub", "name": "the hub"}
+    else:
+        src = ps.get(b.get("source"))
+        if not src:
+            raise ValueError("pick the probe to copy from")
+        source = hub.call(src, "/api/config", timeout=10)
     dst = [ps[x] for x in (b.get("to") or []) if x in ps and x != src["id"]]
     if not dst:
         raise ValueError("pick at least one probe to copy to")
-    source = hub.call(src, "/api/config", timeout=10)
     keys = [k for s_ in secs for k in SECTIONS[s_]]
 
     def put(p):
@@ -476,6 +530,8 @@ ROUTES = {
     ("GET", "/api/cross"): (api_cross, "view"),
     ("GET", "/api/probe-settings"): (api_probe_settings, "admin"),
     ("POST", "/api/probe-settings/apply"): (api_probe_settings_apply, "admin"),
+    ("GET", "/api/profile"): (api_profile_get, "admin"),
+    ("PUT", "/api/profile"): (api_profile_put, "admin"),
     ("GET", "/api/backup"): (api_backup, "admin"),
 }
 ROUTES.update(httpbase.COMMON_ROUTES)
